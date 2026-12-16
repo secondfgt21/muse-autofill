@@ -150,7 +150,7 @@ class MuseAccessibilityService : AccessibilityService() {
 
         // 2. Cari kotak Tanggal (baik via text maupun hintText) lalu ketuk langsung di tengahnya
         handler.postDelayed({
-            val tanggalRect = findNodeRectContaining("Tanggal")
+            val tanggalRect = findNodeRectExact("Tanggal")
             if (tanggalRect != null) {
                 tapPoint(tanggalRect.exactCenterX(), tanggalRect.exactCenterY())
             } else {
@@ -225,6 +225,36 @@ class MuseAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun findNodeRectExact(query: String): Rect? {
+        for (root in getAllRoots()) {
+            val found = searchNodeExact(root, query)
+            if (found != null) {
+                val rect = Rect()
+                found.getBoundsInScreen(rect)
+                if (!rect.isEmpty) return rect
+            }
+        }
+        return null
+    }
+
+    private fun searchNodeExact(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val txt = node.text?.toString()?.trim() ?: ""
+        val desc = node.contentDescription?.toString()?.trim() ?: ""
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim() ?: "" else ""
+        if (txt.equals(query, ignoreCase = true) ||
+            desc.equals(query, ignoreCase = true) ||
+            hint.equals(query, ignoreCase = true)
+        ) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val res = searchNodeExact(node.getChild(i), query)
+            if (res != null) return res
+        }
+        return null
     }
 
     private fun findNodeRectContaining(query: String): Rect? {
