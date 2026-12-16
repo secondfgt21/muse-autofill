@@ -148,22 +148,34 @@ class MuseAccessibilityService : AccessibilityService() {
             setNodeText(editBoxes[0], fn)
         }
 
-        // 2. Buka kotak Tanggal: ACTION_CLICK lalu paksa tapPoint jika belum terbuka
+        // 2. Buka kotak Tanggal (abaikan teks link "Mengapa/lahir") lalu paksa tapPoint 100ms jika belum terbuka
         handler.postDelayed({
             val w = resources.displayMetrics.widthPixels.toFloat()
             val h = resources.displayMetrics.heightPixels.toFloat()
-            val tRect = findNodeRectExact("Tanggal")
-            clickExactTextAllWindows("Tanggal")
+            val tNode = findTanggalFieldNode()
+            val tRect = Rect()
+            tNode?.getBoundsInScreen(tRect)
+
+            if (tNode != null) {
+                var curr: AccessibilityNodeInfo? = tNode
+                while (curr != null) {
+                    if (curr.isClickable) {
+                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        break
+                    }
+                    curr = curr.parent
+                }
+            }
 
             handler.postDelayed({
                 if (findNodeRectExact("Selesai") == null) {
-                    if (tRect != null) {
+                    if (!tRect.isEmpty) {
                         tapPoint(tRect.exactCenterX(), tRect.exactCenterY())
                     } else {
                         tapPoint(w * 0.5f, h * 0.53f)
                     }
                 }
-            }, 300L)
+            }, 350L)
 
             // 3. Geser roda tahun 5x hanya jika dialog tanggal benar-benar terbuka
             handler.postDelayed({
@@ -235,6 +247,33 @@ class MuseAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun findTanggalFieldNode(): AccessibilityNodeInfo? {
+        for (root in getAllRoots()) {
+            val found = searchTanggalRecursive(root)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun searchTanggalRecursive(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val txt = node.text?.toString()?.trim() ?: ""
+        val desc = node.contentDescription?.toString()?.trim() ?: ""
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim() ?: "" else ""
+        val combined = "$txt $desc $hint"
+        if (combined.contains("Tanggal", ignoreCase = true) &&
+            !combined.contains("Mengapa", ignoreCase = true) &&
+            !combined.contains("lahir", ignoreCase = true)
+        ) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val res = searchTanggalRecursive(node.getChild(i))
+            if (res != null) return res
+        }
+        return null
     }
 
     private fun clickExactTextAllWindows(query: String): Boolean {
@@ -344,8 +383,11 @@ class MuseAccessibilityService : AccessibilityService() {
     }
 
     private fun tapPoint(x: Float, y: Float) {
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 40L)
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + 1f, y + 1f)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 100L)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
