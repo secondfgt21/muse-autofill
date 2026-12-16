@@ -113,12 +113,20 @@ class MuseAccessibilityService : AccessibilityService() {
         floatingBtn = btn
     }
 
+    private fun getAllRoots(): List<AccessibilityNodeInfo> {
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            windows?.forEach { w -> w.root?.let { roots.add(it) } }
+        } catch (_: Exception) {}
+        rootInActiveWindow?.let { if (!roots.contains(it)) roots.add(it) }
+        return roots
+    }
+
     private fun runAutoFill() {
         if (isRunning) return
-        val root = rootInActiveWindow ?: return
 
         // Jika sedang di halaman Daftar Tunggu, langsung klik Gabung
-        if (clickByText(root, "Gabung ke daftar tunggu")) {
+        if (clickByTextAllWindows("Gabung ke daftar tunggu")) {
             return
         }
 
@@ -126,12 +134,12 @@ class MuseAccessibilityService : AccessibilityService() {
         floatingBtn?.text = "…"
 
         val editBoxes = mutableListOf<AccessibilityNodeInfo>()
-        collectEditTexts(root, editBoxes)
+        getAllRoots().forEach { collectEditTexts(it, editBoxes) }
 
         val fn = firstNames[Random.nextInt(firstNames.size)]
         val ln = lastNames[Random.nextInt(lastNames.size)]
 
-        // 1. Isi Nama Depan & Nama Belakang langsung tanpa keyboard
+        // 1. Isi Nama Depan & Nama Belakang
         if (editBoxes.size >= 2) {
             setNodeText(editBoxes[0], fn)
             setNodeText(editBoxes[1], ln)
@@ -141,50 +149,45 @@ class MuseAccessibilityService : AccessibilityService() {
 
         // 2. Buka kolom Tanggal
         handler.postDelayed({
-            val r1 = rootInActiveWindow
-            if (!clickByText(r1, "Tanggal")) {
+            if (!clickByTextAllWindows("Tanggal")) {
                 val w = resources.displayMetrics.widthPixels.toFloat()
                 val h = resources.displayMetrics.heightPixels.toFloat()
                 tapPoint(w * 0.5f, h * 0.53f)
             }
 
-            // 3. Geser roda tahun 3x agar >19 tahun
+            // 3. Geser roda tahun 5x tepat di dalam kotak wheel (41% -> 56%)
             handler.postDelayed({
                 val w = resources.displayMetrics.widthPixels.toFloat()
                 val h = resources.displayMetrics.heightPixels.toFloat()
-                val rPicker = rootInActiveWindow
 
-                // Cari posisi X roda tahun dari teks "2026" atau "2025", fallback ke 74% lebar layar
-                val yearRect = findBoundsByText(rPicker, "2026")
-                    ?: findBoundsByText(rPicker, "2025")
-                    ?: findBoundsByText(rPicker, "2024")
+                val yearRect = findBoundsByTextAllWindows("2026")
+                    ?: findBoundsByTextAllWindows("2025")
+                    ?: findBoundsByTextAllWindows("2024")
 
                 val xYear = yearRect?.exactCenterX() ?: (w * 0.74f)
-                val yStart = h * 0.40f
-                val yEnd = h * 0.60f
+                val yStart = h * 0.41f
+                val yEnd = h * 0.56f
 
-                swipeLine(xYear, yStart, xYear, yEnd, 180L)
+                for (i in 0 until 5) {
+                    handler.postDelayed({
+                        swipeLine(xYear, yStart, xYear, yEnd, 240L)
+                    }, i * 380L)
+                }
 
+                // 4. Klik Selesai (cari di semua window, fallback koordinat)
                 handler.postDelayed({
-                    swipeLine(xYear, yStart, xYear, yEnd, 180L)
-                }, 320L)
-
-                handler.postDelayed({
-                    swipeLine(xYear, yStart, xYear, yEnd, 180L)
-                }, 640L)
-
-                // 4. Klik Selesai
-                handler.postDelayed({
-                    clickByText(rootInActiveWindow, "Selesai")
+                    if (!clickByTextAllWindows("Selesai")) {
+                        tapPoint(w * 0.74f, h * 0.625f)
+                    }
 
                     // 5. Klik Konfirmasi
                     handler.postDelayed({
-                        clickByText(rootInActiveWindow, "Konfirmasi")
+                        clickByTextAllWindows("Konfirmasi")
                         isRunning = false
                         floatingBtn?.text = "⚡"
-                    }, 350L)
-                }, 1050L)
-            }, 450L)
+                    }, 450L)
+                }, 5 * 380L + 250L)
+            }, 550L)
         }, 250L)
     }
 
@@ -208,34 +211,36 @@ class MuseAccessibilityService : AccessibilityService() {
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun findBoundsByText(root: AccessibilityNodeInfo?, query: String): Rect? {
-        if (root == null) return null
-        val nodes = root.findAccessibilityNodeInfosByText(query)
-        for (n in nodes) {
-            val rect = Rect()
-            n.getBoundsInScreen(rect)
-            if (!rect.isEmpty) return rect
+    private fun findBoundsByTextAllWindows(query: String): Rect? {
+        for (root in getAllRoots()) {
+            val nodes = root.findAccessibilityNodeInfosByText(query)
+            for (n in nodes) {
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                if (!rect.isEmpty) return rect
+            }
         }
         return null
     }
 
-    private fun clickByText(root: AccessibilityNodeInfo?, target: String): Boolean {
-        if (root == null) return false
-        val nodes = root.findAccessibilityNodeInfosByText(target)
-        for (n in nodes) {
-            var curr: AccessibilityNodeInfo? = n
-            while (curr != null) {
-                if (curr.isClickable) {
-                    curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    private fun clickByTextAllWindows(target: String): Boolean {
+        for (root in getAllRoots()) {
+            val nodes = root.findAccessibilityNodeInfosByText(target)
+            for (n in nodes) {
+                var curr: AccessibilityNodeInfo? = n
+                while (curr != null) {
+                    if (curr.isClickable) {
+                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        return true
+                    }
+                    curr = curr.parent
+                }
+                val rect = Rect()
+                n.getBoundsInScreen(rect)
+                if (!rect.isEmpty) {
+                    tapPoint(rect.exactCenterX(), rect.exactCenterY())
                     return true
                 }
-                curr = curr.parent
-            }
-            val rect = Rect()
-            n.getBoundsInScreen(rect)
-            if (!rect.isEmpty) {
-                tapPoint(rect.exactCenterX(), rect.exactCenterY())
-                return true
             }
         }
         return false
