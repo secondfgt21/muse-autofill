@@ -17,6 +17,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import android.widget.Toast
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -126,8 +127,7 @@ class MuseAccessibilityService : AccessibilityService() {
     private fun runAutoFill() {
         if (isRunning) return
 
-        // Jika sedang di halaman Daftar Tunggu, langsung klik Gabung
-        if (clickByTextAllWindows("Gabung ke daftar tunggu")) {
+        if (clickExactTextAllWindows("Gabung ke daftar tunggu")) {
             return
         }
 
@@ -140,7 +140,7 @@ class MuseAccessibilityService : AccessibilityService() {
         val fn = firstNames[Random.nextInt(firstNames.size)]
         val ln = lastNames[Random.nextInt(lastNames.size)]
 
-        // 1. Isi Nama Depan & Nama Belakang langsung tanpa ACTION_FOCUS (agar keyboard tidak naik)
+        // 1. Isi Nama Depan & Nama Belakang
         if (editBoxes.size >= 2) {
             setNodeText(editBoxes[0], fn)
             setNodeText(editBoxes[1], ln)
@@ -148,40 +148,49 @@ class MuseAccessibilityService : AccessibilityService() {
             setNodeText(editBoxes[0], fn)
         }
 
-        // 2. Buka kotak Tanggal (abaikan teks link "Mengapa/lahir") lalu paksa tapPoint 100ms jika belum terbuka
+        val w = resources.displayMetrics.widthPixels.toFloat()
+        val h = resources.displayMetrics.heightPixels.toFloat()
+
+        // 2. Buka kotak Tanggal
         handler.postDelayed({
-            val w = resources.displayMetrics.widthPixels.toFloat()
-            val h = resources.displayMetrics.heightPixels.toFloat()
-            val tNode = findTanggalFieldNode()
+            val tNode = findTanggalFieldNode(h)
             val tRect = Rect()
             tNode?.getBoundsInScreen(tRect)
 
             if (tNode != null) {
-                var curr: AccessibilityNodeInfo? = tNode
-                while (curr != null) {
-                    if (curr.isClickable) {
-                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                tNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                var p = tNode.parent
+                while (p != null) {
+                    if (p.isClickable) {
+                        p.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                         break
                     }
-                    curr = curr.parent
+                    p = p.parent
                 }
             }
 
+            // Jika belum terbuka dalam 350ms, paksa ketuk fisik di tengah kotak Tanggal
             handler.postDelayed({
                 if (findNodeRectExact("Selesai") == null) {
-                    if (!tRect.isEmpty) {
-                        tapPoint(tRect.exactCenterX(), tRect.exactCenterY())
+                    val tx = if (!tRect.isEmpty && tRect.centerY() in (h * 0.35f).toInt()..(h * 0.65f).toInt()) {
+                        tRect.exactCenterX()
                     } else {
-                        tapPoint(w * 0.5f, h * 0.53f)
+                        w * 0.5f
+                    }
+                    val ty = if (!tRect.isEmpty && tRect.centerY() in (h * 0.35f).toInt()..(h * 0.65f).toInt()) {
+                        tRect.exactCenterY()
+                    } else {
+                        h * 0.525f
+                    }
+                    val ok = tapPoint(tx, ty)
+                    if (!ok) {
+                        Toast.makeText(this, "Gesture tap diblokir sistem", Toast.LENGTH_SHORT).show()
                     }
                 }
             }, 350L)
 
-            // 3. Geser roda tahun 5x hanya jika dialog tanggal benar-benar terbuka
+            // 3. Geser roda tahun 5x jika dialog tanggal terbuka
             handler.postDelayed({
-                val w = resources.displayMetrics.widthPixels.toFloat()
-                val h = resources.displayMetrics.heightPixels.toFloat()
-
                 val selesaiCheck = findNodeRectExact("Selesai")
                 val yearRect = findNodeRectContaining("2026")
                     ?: findNodeRectContaining("2025")
@@ -223,7 +232,7 @@ class MuseAccessibilityService : AccessibilityService() {
                     }, 450L)
                 }, 5 * 380L + 250L)
             }, 950L)
-        }, 300L)
+        }, 250L)
     }
 
     private fun collectEditTexts(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
@@ -249,15 +258,17 @@ class MuseAccessibilityService : AccessibilityService() {
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun findTanggalFieldNode(): AccessibilityNodeInfo? {
+    private fun findTanggalFieldNode(screenHeight: Float): AccessibilityNodeInfo? {
+        val minY = (screenHeight * 0.35f).toInt()
+        val maxY = (screenHeight * 0.65f).toInt()
         for (root in getAllRoots()) {
-            val found = searchTanggalRecursive(root)
+            val found = searchTanggalRecursive(root, minY, maxY)
             if (found != null) return found
         }
         return null
     }
 
-    private fun searchTanggalRecursive(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+    private fun searchTanggalRecursive(node: AccessibilityNodeInfo?, minY: Int, maxY: Int): AccessibilityNodeInfo? {
         if (node == null) return null
         val txt = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
@@ -267,10 +278,14 @@ class MuseAccessibilityService : AccessibilityService() {
             !combined.contains("Mengapa", ignoreCase = true) &&
             !combined.contains("lahir", ignoreCase = true)
         ) {
-            return node
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty && rect.centerY() in minY..maxY) {
+                return node
+            }
         }
         for (i in 0 until node.childCount) {
-            val res = searchTanggalRecursive(node.getChild(i))
+            val res = searchTanggalRecursive(node.getChild(i), minY, maxY)
             if (res != null) return res
         }
         return null
@@ -280,7 +295,8 @@ class MuseAccessibilityService : AccessibilityService() {
         for (root in getAllRoots()) {
             val found = searchNodeExact(root, query)
             if (found != null) {
-                var curr: AccessibilityNodeInfo? = found
+                found.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                var curr: AccessibilityNodeInfo? = found.parent
                 while (curr != null) {
                     if (curr.isClickable) {
                         curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -359,45 +375,22 @@ class MuseAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun clickByTextAllWindows(target: String): Boolean {
-        for (root in getAllRoots()) {
-            val nodes = root.findAccessibilityNodeInfosByText(target)
-            for (n in nodes) {
-                var curr: AccessibilityNodeInfo? = n
-                while (curr != null) {
-                    if (curr.isClickable) {
-                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        return true
-                    }
-                    curr = curr.parent
-                }
-                val rect = Rect()
-                n.getBoundsInScreen(rect)
-                if (!rect.isEmpty) {
-                    tapPoint(rect.exactCenterX(), rect.exactCenterY())
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private fun tapPoint(x: Float, y: Float) {
+    private fun tapPoint(x: Float, y: Float): Boolean {
         val path = Path().apply {
             moveTo(x, y)
             lineTo(x + 1f, y + 1f)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 100L)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun swipeLine(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
+    private fun swipeLine(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
