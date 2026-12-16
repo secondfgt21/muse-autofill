@@ -15,6 +15,19 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - name: Ensure Fixed Keystore
+        run: |
+          if [ ! -f app/fixed-debug.keystore ]; then
+            keytool -genkeypair -v -keystore app/fixed-debug.keystore \
+              -storepass password123 -alias musekey -keypass password123 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=MuseAutoFill, O=Impura, C=ID"
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add app/fixed-debug.keystore
+            git commit -m "Add fixed debug keystore [skip ci]"
+            git push
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
