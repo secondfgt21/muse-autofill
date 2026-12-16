@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -139,7 +140,7 @@ class MuseAccessibilityService : AccessibilityService() {
         val fn = firstNames[Random.nextInt(firstNames.size)]
         val ln = lastNames[Random.nextInt(lastNames.size)]
 
-        // 1. Isi Nama Depan & Nama Belakang
+        // 1. Isi Nama Depan & Nama Belakang langsung tanpa ACTION_FOCUS (agar keyboard tidak naik)
         if (editBoxes.size >= 2) {
             setNodeText(editBoxes[0], fn)
             setNodeText(editBoxes[1], ln)
@@ -147,9 +148,12 @@ class MuseAccessibilityService : AccessibilityService() {
             setNodeText(editBoxes[0], fn)
         }
 
-        // 2. Buka kolom Tanggal
+        // 2. Cari kotak Tanggal (baik via text maupun hintText) lalu ketuk langsung di tengahnya
         handler.postDelayed({
-            if (!clickByTextAllWindows("Tanggal")) {
+            val tanggalRect = findNodeRectContaining("Tanggal")
+            if (tanggalRect != null) {
+                tapPoint(tanggalRect.exactCenterX(), tanggalRect.exactCenterY())
+            } else {
                 val w = resources.displayMetrics.widthPixels.toFloat()
                 val h = resources.displayMetrics.heightPixels.toFloat()
                 tapPoint(w * 0.5f, h * 0.53f)
@@ -160,9 +164,9 @@ class MuseAccessibilityService : AccessibilityService() {
                 val w = resources.displayMetrics.widthPixels.toFloat()
                 val h = resources.displayMetrics.heightPixels.toFloat()
 
-                val yearRect = findBoundsByTextAllWindows("2026")
-                    ?: findBoundsByTextAllWindows("2025")
-                    ?: findBoundsByTextAllWindows("2024")
+                val yearRect = findNodeRectContaining("2026")
+                    ?: findNodeRectContaining("2025")
+                    ?: findNodeRectContaining("2024")
 
                 val xYear = yearRect?.exactCenterX() ?: (w * 0.74f)
                 val yStart = h * 0.41f
@@ -174,28 +178,41 @@ class MuseAccessibilityService : AccessibilityService() {
                     }, i * 380L)
                 }
 
-                // 4. Klik Selesai (cari di semua window, fallback koordinat)
+                // 4. Klik Selesai
                 handler.postDelayed({
                     if (!clickByTextAllWindows("Selesai")) {
-                        tapPoint(w * 0.74f, h * 0.625f)
+                        val selesaiRect = findNodeRectContaining("Selesai")
+                        if (selesaiRect != null) {
+                            tapPoint(selesaiRect.exactCenterX(), selesaiRect.exactCenterY())
+                        } else {
+                            tapPoint(w * 0.74f, h * 0.625f)
+                        }
                     }
 
                     // 5. Klik Konfirmasi
                     handler.postDelayed({
-                        clickByTextAllWindows("Konfirmasi")
+                        if (!clickByTextAllWindows("Konfirmasi")) {
+                            findNodeRectContaining("Konfirmasi")?.let {
+                                tapPoint(it.exactCenterX(), it.exactCenterY())
+                            }
+                        }
                         isRunning = false
                         floatingBtn?.text = "⚡"
                     }, 450L)
                 }, 5 * 380L + 250L)
-            }, 550L)
-        }, 250L)
+            }, 600L)
+        }, 300L)
     }
 
     private fun collectEditTexts(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
         if (node == null) return
         val cls = node.className?.toString() ?: ""
         val txt = node.text?.toString() ?: ""
-        if ((node.isEditable || cls.contains("EditText")) && !txt.equals("Tanggal", ignoreCase = true)) {
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() ?: "" else ""
+        if ((node.isEditable || cls.contains("EditText")) &&
+            !txt.contains("Tanggal", ignoreCase = true) &&
+            !hint.contains("Tanggal", ignoreCase = true)
+        ) {
             list.add(node)
         }
         for (i in 0 until node.childCount) {
@@ -204,21 +221,38 @@ class MuseAccessibilityService : AccessibilityService() {
     }
 
     private fun setNodeText(node: AccessibilityNodeInfo, text: String) {
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun findBoundsByTextAllWindows(query: String): Rect? {
+    private fun findNodeRectContaining(query: String): Rect? {
         for (root in getAllRoots()) {
-            val nodes = root.findAccessibilityNodeInfosByText(query)
-            for (n in nodes) {
+            val found = searchNodeRecursive(root, query)
+            if (found != null) {
                 val rect = Rect()
-                n.getBoundsInScreen(rect)
+                found.getBoundsInScreen(rect)
                 if (!rect.isEmpty) return rect
             }
+        }
+        return null
+    }
+
+    private fun searchNodeRecursive(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val txt = node.text?.toString() ?: ""
+        val desc = node.contentDescription?.toString() ?: ""
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() ?: "" else ""
+        if (txt.contains(query, ignoreCase = true) ||
+            desc.contains(query, ignoreCase = true) ||
+            hint.contains(query, ignoreCase = true)
+        ) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val res = searchNodeRecursive(node.getChild(i), query)
+            if (res != null) return res
         }
         return null
     }
