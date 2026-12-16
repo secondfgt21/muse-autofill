@@ -148,25 +148,29 @@ class MuseAccessibilityService : AccessibilityService() {
             setNodeText(editBoxes[0], fn)
         }
 
-        // 2. Cari kotak Tanggal (baik via text maupun hintText) lalu ketuk langsung di tengahnya
+        // 2. Buka kotak Tanggal pakai ACTION_CLICK (pencocokan persis "Tanggal")
         handler.postDelayed({
-            val tanggalRect = findNodeRectExact("Tanggal")
-            if (tanggalRect != null) {
-                tapPoint(tanggalRect.exactCenterX(), tanggalRect.exactCenterY())
-            } else {
+            if (!clickExactTextAllWindows("Tanggal")) {
                 val w = resources.displayMetrics.widthPixels.toFloat()
                 val h = resources.displayMetrics.heightPixels.toFloat()
                 tapPoint(w * 0.5f, h * 0.53f)
             }
 
-            // 3. Geser roda tahun 5x tepat di dalam kotak wheel (41% -> 56%)
+            // 3. Geser roda tahun 5x hanya jika dialog tanggal benar-benar terbuka
             handler.postDelayed({
                 val w = resources.displayMetrics.widthPixels.toFloat()
                 val h = resources.displayMetrics.heightPixels.toFloat()
 
+                val selesaiCheck = findNodeRectExact("Selesai")
                 val yearRect = findNodeRectContaining("2026")
                     ?: findNodeRectContaining("2025")
                     ?: findNodeRectContaining("2024")
+
+                if (selesaiCheck == null && yearRect == null) {
+                    isRunning = false
+                    floatingBtn?.text = "⚡"
+                    return@postDelayed
+                }
 
                 val xYear = yearRect?.exactCenterX() ?: (w * 0.74f)
                 val yStart = h * 0.41f
@@ -180,19 +184,16 @@ class MuseAccessibilityService : AccessibilityService() {
 
                 // 4. Klik Selesai
                 handler.postDelayed({
-                    if (!clickByTextAllWindows("Selesai")) {
-                        val selesaiRect = findNodeRectContaining("Selesai")
-                        if (selesaiRect != null) {
-                            tapPoint(selesaiRect.exactCenterX(), selesaiRect.exactCenterY())
-                        } else {
-                            tapPoint(w * 0.74f, h * 0.625f)
+                    if (!clickExactTextAllWindows("Selesai")) {
+                        findNodeRectExact("Selesai")?.let {
+                            tapPoint(it.exactCenterX(), it.exactCenterY())
                         }
                     }
 
                     // 5. Klik Konfirmasi
                     handler.postDelayed({
-                        if (!clickByTextAllWindows("Konfirmasi")) {
-                            findNodeRectContaining("Konfirmasi")?.let {
+                        if (!clickExactTextAllWindows("Konfirmasi")) {
+                            findNodeRectExact("Konfirmasi")?.let {
                                 tapPoint(it.exactCenterX(), it.exactCenterY())
                             }
                         }
@@ -225,6 +226,29 @@ class MuseAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun clickExactTextAllWindows(query: String): Boolean {
+        for (root in getAllRoots()) {
+            val found = searchNodeExact(root, query)
+            if (found != null) {
+                var curr: AccessibilityNodeInfo? = found
+                while (curr != null) {
+                    if (curr.isClickable) {
+                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        return true
+                    }
+                    curr = curr.parent
+                }
+                val rect = Rect()
+                found.getBoundsInScreen(rect)
+                if (!rect.isEmpty) {
+                    tapPoint(rect.exactCenterX(), rect.exactCenterY())
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun findNodeRectExact(query: String): Rect? {
