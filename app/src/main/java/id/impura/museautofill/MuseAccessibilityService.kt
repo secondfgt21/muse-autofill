@@ -127,7 +127,7 @@ class MuseAccessibilityService : AccessibilityService() {
     private fun runAutoFill() {
         if (isRunning) return
 
-        if (clickExactTextAllWindows("Gabung ke daftar tunggu")) {
+        if (clickByTextSafe("Gabung ke daftar tunggu")) {
             return
         }
 
@@ -148,91 +148,106 @@ class MuseAccessibilityService : AccessibilityService() {
             setNodeText(editBoxes[0], fn)
         }
 
-        val w = resources.displayMetrics.widthPixels.toFloat()
-        val h = resources.displayMetrics.heightPixels.toFloat()
-
-        // 2. Buka kotak Tanggal
+        // 2. Buka kotak Tanggal pakai findAccessibilityNodeInfosByText (metode v1 yang berhasil)
         handler.postDelayed({
-            val tNode = findTanggalFieldNode(h)
-            val tRect = Rect()
-            tNode?.getBoundsInScreen(tRect)
-
-            if (tNode != null) {
-                tNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                var p = tNode.parent
-                while (p != null) {
-                    if (p.isClickable) {
-                        p.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        break
-                    }
-                    p = p.parent
-                }
+            val clicked = clickTanggalV1()
+            if (!clicked) {
+                Toast.makeText(this, "Kotak Tanggal tidak ketemu", Toast.LENGTH_SHORT).show()
+                isRunning = false
+                floatingBtn?.text = "⚡"
+                return@postDelayed
             }
 
-            // Jika belum terbuka dalam 350ms, paksa ketuk fisik di tengah kotak Tanggal
+            // 3. Tunggu dialog tanggal muncul lalu putar roda tahun
             handler.postDelayed({
-                if (findNodeRectExact("Selesai") == null) {
-                    val tx = if (!tRect.isEmpty && tRect.centerY() in (h * 0.35f).toInt()..(h * 0.65f).toInt()) {
-                        tRect.exactCenterX()
-                    } else {
-                        w * 0.5f
+                val scrollables = mutableListOf<AccessibilityNodeInfo>()
+                getAllRoots().forEach { collectScrollables(it, scrollables) }
+
+                if (scrollables.isNotEmpty()) {
+                    // Biasanya roda tahun adalah komponen scrollable paling kanan (index terakhir)
+                    val yearWheel = scrollables.maxByOrNull { node ->
+                        val r = Rect()
+                        node.getBoundsInScreen(r)
+                        r.centerX()
+                    } ?: scrollables.last()
+
+                    // Putar mundur 22 tahun pakai ACTION_SCROLL_BACKWARD (tanpa gesture)
+                    for (i in 0 until 22) {
+                        handler.postDelayed({
+                            yearWheel.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                        }, i * 60L)
                     }
-                    val ty = if (!tRect.isEmpty && tRect.centerY() in (h * 0.35f).toInt()..(h * 0.65f).toInt()) {
-                        tRect.exactCenterY()
-                    } else {
-                        h * 0.525f
-                    }
-                    val ok = tapPoint(tx, ty)
-                    if (!ok) {
-                        Toast.makeText(this, "Gesture tap diblokir sistem", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }, 350L)
 
-            // 3. Geser roda tahun 5x jika dialog tanggal terbuka
-            handler.postDelayed({
-                val selesaiCheck = findNodeRectExact("Selesai")
-                val yearRect = findNodeRectContaining("2026")
-                    ?: findNodeRectContaining("2025")
-                    ?: findNodeRectContaining("2024")
-
-                if (selesaiCheck == null && yearRect == null) {
-                    isRunning = false
-                    floatingBtn?.text = "⚡"
-                    return@postDelayed
-                }
-
-                val xYear = yearRect?.exactCenterX() ?: (w * 0.74f)
-                val yStart = h * 0.41f
-                val yEnd = h * 0.56f
-
-                for (i in 0 until 5) {
+                    // 4. Klik Selesai lalu Konfirmasi
                     handler.postDelayed({
-                        swipeLine(xYear, yStart, xYear, yEnd, 240L)
-                    }, i * 380L)
-                }
+                        clickByTextSafe("Selesai")
+                        handler.postDelayed({
+                            clickByTextSafe("Konfirmasi")
+                            isRunning = false
+                            floatingBtn?.text = "⚡"
+                        }, 450L)
+                    }, 22 * 60L + 300L)
+                } else {
+                    // Fallback: jika tidak ada scrollable node, coba swipe 5x
+                    val w = resources.displayMetrics.widthPixels.toFloat()
+                    val h = resources.displayMetrics.heightPixels.toFloat()
+                    val xYear = w * 0.74f
+                    val yStart = h * 0.41f
+                    val yEnd = h * 0.56f
 
-                // 4. Klik Selesai
-                handler.postDelayed({
-                    if (!clickExactTextAllWindows("Selesai")) {
-                        findNodeRectExact("Selesai")?.let {
-                            tapPoint(it.exactCenterX(), it.exactCenterY())
-                        }
+                    for (i in 0 until 5) {
+                        handler.postDelayed({
+                            swipeLine(xYear, yStart, xYear, yEnd, 240L)
+                        }, i * 350L)
                     }
 
-                    // 5. Klik Konfirmasi
                     handler.postDelayed({
-                        if (!clickExactTextAllWindows("Konfirmasi")) {
-                            findNodeRectExact("Konfirmasi")?.let {
-                                tapPoint(it.exactCenterX(), it.exactCenterY())
-                            }
-                        }
-                        isRunning = false
-                        floatingBtn?.text = "⚡"
-                    }, 450L)
-                }, 5 * 380L + 250L)
-            }, 950L)
+                        clickByTextSafe("Selesai")
+                        handler.postDelayed({
+                            clickByTextSafe("Konfirmasi")
+                            isRunning = false
+                            floatingBtn?.text = "⚡"
+                        }, 450L)
+                    }, 5 * 350L + 300L)
+                }
+            }, 600L)
         }, 250L)
+    }
+
+    private fun clickTanggalV1(): Boolean {
+        for (root in getAllRoots()) {
+            val nodes = root.findAccessibilityNodeInfosByText("Tanggal")
+            for (n in nodes) {
+                val txt = n.text?.toString() ?: ""
+                if (txt.contains("Mengapa", ignoreCase = true) || txt.contains("lahir", ignoreCase = true)) {
+                    continue
+                }
+                var curr: AccessibilityNodeInfo? = n
+                while (curr != null) {
+                    if (curr.isClickable) {
+                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        return true
+                    }
+                    curr = curr.parent
+                }
+            }
+        }
+        return false
+    }
+
+    private fun collectScrollables(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
+        if (node == null) return
+        val cls = node.className?.toString() ?: ""
+        if (node.isScrollable || cls.contains("NumberPicker") || cls.contains("Picker")) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty && rect.height() > 100) {
+                list.add(node)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            collectScrollables(node.getChild(i), list)
+        }
     }
 
     private fun collectEditTexts(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
@@ -258,45 +273,13 @@ class MuseAccessibilityService : AccessibilityService() {
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    private fun findTanggalFieldNode(screenHeight: Float): AccessibilityNodeInfo? {
-        val minY = (screenHeight * 0.35f).toInt()
-        val maxY = (screenHeight * 0.65f).toInt()
+    private fun clickByTextSafe(target: String): Boolean {
         for (root in getAllRoots()) {
-            val found = searchTanggalRecursive(root, minY, maxY)
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun searchTanggalRecursive(node: AccessibilityNodeInfo?, minY: Int, maxY: Int): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val txt = node.text?.toString()?.trim() ?: ""
-        val desc = node.contentDescription?.toString()?.trim() ?: ""
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim() ?: "" else ""
-        val combined = "$txt $desc $hint"
-        if (combined.contains("Tanggal", ignoreCase = true) &&
-            !combined.contains("Mengapa", ignoreCase = true) &&
-            !combined.contains("lahir", ignoreCase = true)
-        ) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (!rect.isEmpty && rect.centerY() in minY..maxY) {
-                return node
-            }
-        }
-        for (i in 0 until node.childCount) {
-            val res = searchTanggalRecursive(node.getChild(i), minY, maxY)
-            if (res != null) return res
-        }
-        return null
-    }
-
-    private fun clickExactTextAllWindows(query: String): Boolean {
-        for (root in getAllRoots()) {
-            val found = searchNodeExact(root, query)
-            if (found != null) {
-                found.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                var curr: AccessibilityNodeInfo? = found.parent
+            val nodes = root.findAccessibilityNodeInfosByText(target)
+            for (n in nodes) {
+                val txt = n.text?.toString()?.trim() ?: ""
+                if (!txt.equals(target, ignoreCase = true)) continue
+                var curr: AccessibilityNodeInfo? = n
                 while (curr != null) {
                     if (curr.isClickable) {
                         curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -304,84 +287,9 @@ class MuseAccessibilityService : AccessibilityService() {
                     }
                     curr = curr.parent
                 }
-                val rect = Rect()
-                found.getBoundsInScreen(rect)
-                if (!rect.isEmpty) {
-                    tapPoint(rect.exactCenterX(), rect.exactCenterY())
-                    return true
-                }
             }
         }
         return false
-    }
-
-    private fun findNodeRectExact(query: String): Rect? {
-        for (root in getAllRoots()) {
-            val found = searchNodeExact(root, query)
-            if (found != null) {
-                val rect = Rect()
-                found.getBoundsInScreen(rect)
-                if (!rect.isEmpty) return rect
-            }
-        }
-        return null
-    }
-
-    private fun searchNodeExact(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val txt = node.text?.toString()?.trim() ?: ""
-        val desc = node.contentDescription?.toString()?.trim() ?: ""
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim() ?: "" else ""
-        if (txt.equals(query, ignoreCase = true) ||
-            desc.equals(query, ignoreCase = true) ||
-            hint.equals(query, ignoreCase = true)
-        ) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            val res = searchNodeExact(node.getChild(i), query)
-            if (res != null) return res
-        }
-        return null
-    }
-
-    private fun findNodeRectContaining(query: String): Rect? {
-        for (root in getAllRoots()) {
-            val found = searchNodeRecursive(root, query)
-            if (found != null) {
-                val rect = Rect()
-                found.getBoundsInScreen(rect)
-                if (!rect.isEmpty) return rect
-            }
-        }
-        return null
-    }
-
-    private fun searchNodeRecursive(node: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val txt = node.text?.toString() ?: ""
-        val desc = node.contentDescription?.toString() ?: ""
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() ?: "" else ""
-        if (txt.contains(query, ignoreCase = true) ||
-            desc.contains(query, ignoreCase = true) ||
-            hint.contains(query, ignoreCase = true)
-        ) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            val res = searchNodeRecursive(node.getChild(i), query)
-            if (res != null) return res
-        }
-        return null
-    }
-
-    private fun tapPoint(x: Float, y: Float): Boolean {
-        val path = Path().apply {
-            moveTo(x, y)
-            lineTo(x + 1f, y + 1f)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 100L)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     private fun swipeLine(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
