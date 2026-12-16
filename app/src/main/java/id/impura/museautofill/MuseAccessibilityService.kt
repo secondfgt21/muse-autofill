@@ -148,13 +148,22 @@ class MuseAccessibilityService : AccessibilityService() {
             setNodeText(editBoxes[0], fn)
         }
 
-        // 2. Buka kotak Tanggal pakai ACTION_CLICK (pencocokan persis "Tanggal")
+        // 2. Buka kotak Tanggal: ACTION_CLICK lalu paksa tapPoint jika belum terbuka
         handler.postDelayed({
-            if (!clickExactTextAllWindows("Tanggal")) {
-                val w = resources.displayMetrics.widthPixels.toFloat()
-                val h = resources.displayMetrics.heightPixels.toFloat()
-                tapPoint(w * 0.5f, h * 0.53f)
-            }
+            val w = resources.displayMetrics.widthPixels.toFloat()
+            val h = resources.displayMetrics.heightPixels.toFloat()
+            val tRect = findNodeRectExact("Tanggal")
+            clickExactTextAllWindows("Tanggal")
+
+            handler.postDelayed({
+                if (findNodeRectExact("Selesai") == null) {
+                    if (tRect != null) {
+                        tapPoint(tRect.exactCenterX(), tRect.exactCenterY())
+                    } else {
+                        tapPoint(w * 0.5f, h * 0.53f)
+                    }
+                }
+            }, 300L)
 
             // 3. Geser roda tahun 5x hanya jika dialog tanggal benar-benar terbuka
             handler.postDelayed({
@@ -201,7 +210,7 @@ class MuseAccessibilityService : AccessibilityService() {
                         floatingBtn?.text = "⚡"
                     }, 450L)
                 }, 5 * 380L + 250L)
-            }, 600L)
+            }, 950L)
         }, 300L)
     }
 
