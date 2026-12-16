@@ -1,16 +1,14 @@
 package id.impura.museautofill
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -19,28 +17,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import android.widget.Toast
 import kotlin.math.abs
-import kotlin.random.Random
 
 class MuseAccessibilityService : AccessibilityService() {
 
     private var windowManager: WindowManager? = null
     private var floatingBtn: TextView? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private var isRunning = false
-
-    private val firstNames = listOf(
-        "Andi", "Budi", "Dimas", "Eko", "Fajar", "Gilang", "Hendra", "Indra",
-        "Joko", "Kevin", "Lukman", "Nanda", "Putra", "Rizky", "Satria", "Taufik",
-        "Wahyu", "Yusuf", "Zaki", "Ayu", "Bella", "Citra", "Dewi", "Fitri",
-        "Gita", "Hana", "Intan", "Maya", "Nadia", "Putri", "Sari", "Tiara", "Wulan"
-    )
-
-    private val lastNames = listOf(
-        "Saputra", "Pratama", "Wijaya", "Kusuma", "Hidayat", "Nugroho",
-        "Santoso", "Setiawan", "Permana", "Ramadhan", "Siregar", "Utama",
-        "Purnama", "Suryadi", "Gunawan", "Wibowo", "Susanto", "Kurniawan",
-        "Hermawan", "Maulana", "Firmansyah", "Hakim", "Syahputra", "Lestari"
-    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -56,12 +37,12 @@ class MuseAccessibilityService : AccessibilityService() {
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#1A73E8"))
+            setColor(Color.parseColor("#E65100"))
             setStroke((2 * density).toInt(), Color.WHITE)
         }
 
         val btn = TextView(this).apply {
-            text = "⚡"
+            text = "📋"
             textSize = 22f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -103,7 +84,7 @@ class MuseAccessibilityService : AccessibilityService() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (abs(event.rawX - touchX) < 18 && abs(event.rawY - touchY) < 18) {
-                        runAutoFill()
+                        dumpScreenToClipboard()
                     }
                     true
                 }
@@ -115,190 +96,64 @@ class MuseAccessibilityService : AccessibilityService() {
         floatingBtn = btn
     }
 
-    private fun getAllRoots(): List<AccessibilityNodeInfo> {
+    private fun dumpScreenToClipboard() {
+        val sb = StringBuilder()
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        sb.append("SCREEN: ${w}x${h}\n")
+
         val roots = mutableListOf<AccessibilityNodeInfo>()
         try {
-            windows?.forEach { w -> w.root?.let { roots.add(it) } }
+            windows?.forEach { win -> win.root?.let { roots.add(it) } }
         } catch (_: Exception) {}
         rootInActiveWindow?.let { if (!roots.contains(it)) roots.add(it) }
-        return roots
-    }
 
-    private fun runAutoFill() {
-        if (isRunning) return
-
-        if (clickByTextSafe("Gabung ke daftar tunggu")) {
-            return
+        roots.forEachIndexed { idx, root ->
+            val pkg = root.packageName?.toString() ?: "?"
+            if (pkg == packageName || pkg.contains("systemui")) return@forEachIndexed
+            sb.append("--- WIN[$idx] pkg=$pkg ---\n")
+            dumpNode(root, 0, sb)
         }
 
-        isRunning = true
-        floatingBtn?.text = "…"
-
-        val editBoxes = mutableListOf<AccessibilityNodeInfo>()
-        getAllRoots().forEach { collectEditTexts(it, editBoxes) }
-
-        val fn = firstNames[Random.nextInt(firstNames.size)]
-        val ln = lastNames[Random.nextInt(lastNames.size)]
-
-        // 1. Isi Nama Depan & Nama Belakang
-        if (editBoxes.size >= 2) {
-            setNodeText(editBoxes[0], fn)
-            setNodeText(editBoxes[1], ln)
-        } else if (editBoxes.size == 1) {
-            setNodeText(editBoxes[0], fn)
-        }
-
-        // 2. Buka kotak Tanggal pakai findAccessibilityNodeInfosByText (metode v1 yang berhasil)
-        handler.postDelayed({
-            val clicked = clickTanggalV1()
-            if (!clicked) {
-                Toast.makeText(this, "Kotak Tanggal tidak ketemu", Toast.LENGTH_SHORT).show()
-                isRunning = false
-                floatingBtn?.text = "⚡"
-                return@postDelayed
-            }
-
-            // 3. Tunggu dialog tanggal muncul lalu putar roda tahun
-            handler.postDelayed({
-                val scrollables = mutableListOf<AccessibilityNodeInfo>()
-                getAllRoots().forEach { collectScrollables(it, scrollables) }
-
-                if (scrollables.isNotEmpty()) {
-                    // Biasanya roda tahun adalah komponen scrollable paling kanan (index terakhir)
-                    val yearWheel = scrollables.maxByOrNull { node ->
-                        val r = Rect()
-                        node.getBoundsInScreen(r)
-                        r.centerX()
-                    } ?: scrollables.last()
-
-                    // Putar mundur 22 tahun pakai ACTION_SCROLL_BACKWARD (tanpa gesture)
-                    for (i in 0 until 22) {
-                        handler.postDelayed({
-                            yearWheel.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-                        }, i * 60L)
-                    }
-
-                    // 4. Klik Selesai lalu Konfirmasi
-                    handler.postDelayed({
-                        clickByTextSafe("Selesai")
-                        handler.postDelayed({
-                            clickByTextSafe("Konfirmasi")
-                            isRunning = false
-                            floatingBtn?.text = "⚡"
-                        }, 450L)
-                    }, 22 * 60L + 300L)
-                } else {
-                    // Fallback: jika tidak ada scrollable node, coba swipe 5x
-                    val w = resources.displayMetrics.widthPixels.toFloat()
-                    val h = resources.displayMetrics.heightPixels.toFloat()
-                    val xYear = w * 0.74f
-                    val yStart = h * 0.41f
-                    val yEnd = h * 0.56f
-
-                    for (i in 0 until 5) {
-                        handler.postDelayed({
-                            swipeLine(xYear, yStart, xYear, yEnd, 240L)
-                        }, i * 350L)
-                    }
-
-                    handler.postDelayed({
-                        clickByTextSafe("Selesai")
-                        handler.postDelayed({
-                            clickByTextSafe("Konfirmasi")
-                            isRunning = false
-                            floatingBtn?.text = "⚡"
-                        }, 450L)
-                    }, 5 * 350L + 300L)
-                }
-            }, 600L)
-        }, 250L)
+        val result = sb.toString()
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("muse_dump", result))
+        Toast.makeText(this, "Disalin! (${result.lines().size} baris)", Toast.LENGTH_SHORT).show()
     }
 
-    private fun clickTanggalV1(): Boolean {
-        for (root in getAllRoots()) {
-            val nodes = root.findAccessibilityNodeInfosByText("Tanggal")
-            for (n in nodes) {
-                val txt = n.text?.toString() ?: ""
-                if (txt.contains("Mengapa", ignoreCase = true) || txt.contains("lahir", ignoreCase = true)) {
-                    continue
-                }
-                var curr: AccessibilityNodeInfo? = n
-                while (curr != null) {
-                    if (curr.isClickable) {
-                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        return true
-                    }
-                    curr = curr.parent
-                }
-            }
-        }
-        return false
-    }
-
-    private fun collectScrollables(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
+    private fun dumpNode(node: AccessibilityNodeInfo?, depth: Int, sb: StringBuilder) {
         if (node == null) return
-        val cls = node.className?.toString() ?: ""
-        if (node.isScrollable || cls.contains("NumberPicker") || cls.contains("Picker")) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (!rect.isEmpty && rect.height() > 100) {
-                list.add(node)
-            }
+        val cls = node.className?.toString()?.substringAfterLast('.') ?: ""
+        val txt = node.text?.toString()?.replace("\n", " ") ?: ""
+        val desc = node.contentDescription?.toString()?.replace("\n", " ") ?: ""
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.replace("\n", " ") ?: ""
+        } else ""
+        val id = node.viewIdResourceName?.substringAfterLast('/') ?: ""
+
+        val flags = buildString {
+            if (node.isClickable) append("C")
+            if (node.isEditable) append("E")
+            if (node.isScrollable) append("S")
+            if (node.isFocusable) append("F")
         }
+
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+
+        if (txt.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() || id.isNotEmpty() || flags.isNotEmpty()) {
+            val indent = " ".repeat(depth.coerceAtMost(8))
+            sb.append("$indent$cls[$flags]")
+            if (id.isNotEmpty()) sb.append(" id=$id")
+            if (txt.isNotEmpty()) sb.append(" txt=\"$txt\"")
+            if (hint.isNotEmpty()) sb.append(" hint=\"$hint\"")
+            if (desc.isNotEmpty()) sb.append(" desc=\"$desc\"")
+            sb.append(" (${rect.left},${rect.top},${rect.right},${rect.bottom})\n")
+        }
+
         for (i in 0 until node.childCount) {
-            collectScrollables(node.getChild(i), list)
+            dumpNode(node.getChild(i), depth + 1, sb)
         }
-    }
-
-    private fun collectEditTexts(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
-        if (node == null) return
-        val cls = node.className?.toString() ?: ""
-        val txt = node.text?.toString() ?: ""
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() ?: "" else ""
-        if ((node.isEditable || cls.contains("EditText")) &&
-            !txt.contains("Tanggal", ignoreCase = true) &&
-            !hint.contains("Tanggal", ignoreCase = true)
-        ) {
-            list.add(node)
-        }
-        for (i in 0 until node.childCount) {
-            collectEditTexts(node.getChild(i), list)
-        }
-    }
-
-    private fun setNodeText(node: AccessibilityNodeInfo, text: String) {
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
-        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-    }
-
-    private fun clickByTextSafe(target: String): Boolean {
-        for (root in getAllRoots()) {
-            val nodes = root.findAccessibilityNodeInfosByText(target)
-            for (n in nodes) {
-                val txt = n.text?.toString()?.trim() ?: ""
-                if (!txt.equals(target, ignoreCase = true)) continue
-                var curr: AccessibilityNodeInfo? = n
-                while (curr != null) {
-                    if (curr.isClickable) {
-                        curr.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                        return true
-                    }
-                    curr = curr.parent
-                }
-            }
-        }
-        return false
-    }
-
-    private fun swipeLine(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
-        val path = Path().apply {
-            moveTo(x1, y1)
-            lineTo(x2, y2)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
