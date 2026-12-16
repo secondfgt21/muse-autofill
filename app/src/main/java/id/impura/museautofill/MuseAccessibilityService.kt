@@ -179,16 +179,16 @@ class MuseAccessibilityService : AccessibilityService() {
                     }, i * 300L)
                 }
 
-                // 4. Klik Selesai
+                // 4. Tunggu roda benar-benar berhenti & tombol Selesai aktif (800ms), lalu klik
                 handler.postDelayed({
                     clickByExactText("Selesai")
 
-                    // 5. Klik Konfirmasi
+                    // 5. Tunggu dialog menutup (600ms), lalu klik Konfirmasi
                     handler.postDelayed({
                         clickByExactText("Konfirmasi")
                         resetButton()
-                    }, 450L)
-                }, swipeCount * 300L + 250L)
+                    }, 600L)
+                }, swipeCount * 300L + 800L)
             }, 550L)
         }, 200L)
     }
